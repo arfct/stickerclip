@@ -1,33 +1,27 @@
-import SwiftUI
 import StickerKit
+import SwiftUI
 
-/// P0 placeholder for every surface: shows where this process resolved the
-/// library, which verifies the App Group and iCloud entitlements on a real
-/// device before any sticker code exists.
+/// Where the library lives, in words, plus anything still downloading or
+/// skipped. Every surface shows it, so it is always clear whether stickers
+/// sync.
 struct StorageStatusView: View {
-    @State private var location: LibraryLocation?
+    @Environment(LibraryModel.self) private var library
 
     var body: some View {
-        List {
-            if let location {
-                LabeledContent("Storage", value: label(for: location))
-                LabeledContent("Synced", value: location.isSynced ? "iCloud" : "This device")
-                Text(location.stickersDirectory.path)
-                    .font(.footnote.monospaced())
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-            } else {
-                ProgressView("Resolving storage…")
+        if let location = library.location {
+            VStack(spacing: 2) {
+                Label(location.displayName, systemImage: location.isSynced ? "icloud" : "iphone")
+                if library.downloadingCount > 0 {
+                    Text("Downloading \(library.downloadingCount) from iCloud")
+                }
+                if !library.skipped.isEmpty {
+                    Text("\(library.skipped.count) unreadable file\(library.skipped.count == 1 ? "" : "s") in the folder")
+                }
             }
-        }
-        .task { location = await LibraryLocation.resolve() }
-    }
-
-    private func label(for location: LibraryLocation) -> String {
-        switch location {
-        case .iCloud: "iCloud Drive"
-        case .appGroup: "App Group"
-        case .processLocal: "Process only"
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("storage-status")
         }
     }
 }

@@ -8,6 +8,12 @@ enum GlassMetrics {
     /// Inset from the container's edges. The same on the sides and the
     /// bottom, so the controls sit evenly in the corners.
     static let margin: CGFloat = 32
+
+    /// Insets of the add row under the Messages grid. Smaller than `margin`:
+    /// the row takes real height from a compact panel that is short to
+    /// begin with.
+    static let barInset: CGFloat = 16
+    static let barVerticalInset: CGFloat = 8
 }
 
 /// Liquid Glass arrived in iOS 26 and the deployment target is iOS 18, so
