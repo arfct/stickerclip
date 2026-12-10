@@ -44,7 +44,8 @@ struct PasteControl: UIViewRepresentable {
         host.addSubview(control)
         NSLayoutConstraint.activate([
             control.heightAnchor.constraint(equalToConstant: GlassMetrics.button),
-            control.centerXAnchor.constraint(equalTo: host.centerXAnchor),
+            control.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            control.trailingAnchor.constraint(equalTo: host.trailingAnchor),
             control.centerYAnchor.constraint(equalTo: host.centerYAnchor),
         ])
         return host
@@ -65,7 +66,8 @@ final class PasteControlHost: UIView {
 
     override var intrinsicContentSize: CGSize {
         // Never zero: a zero here is a control SwiftUI lays out as nothing.
-        let width = control?.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width ?? 0
+        let fitted = control?.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width ?? 0
+        let width = max(fitted, control?.intrinsicContentSize.width ?? 0)
         return CGSize(width: max(width, GlassMetrics.button), height: GlassMetrics.button)
     }
 
