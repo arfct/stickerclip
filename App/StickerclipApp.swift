@@ -79,6 +79,10 @@ struct LibraryView: View {
                 .padding(16)
             }
             .refreshable { await library.refresh() }
+            .onDrop(of: [.image, .url, .plainText], isTargeted: nil) { providers in
+                Task { await library.add(providers) }
+                return true
+            }
             .overlay { if library.isImporting { ProgressView().controlSize(.large) } }
         }
     }
