@@ -1,13 +1,13 @@
 import StickerKit
 import SwiftUI
 
-/// Root of the Messages extension, as the plan lays it out: compact is a
-/// paste row and the stickers; expanded adds Select, for deleting.
+/// Root of the Messages extension, as the plan lays it out: compact is the
+/// stickers with Paste and the add menu; expanded adds Select, for deleting,
+/// and the storage status.
 ///
-/// The add row is a real row below the grid, not an overlay: floating
-/// buttons covered stickers at rest in every presentation (row 2 on an
-/// iPhone SE in compact, and the short iPad popover). Nothing in the grid is
-/// ever under a control now; the grid simply ends where the row begins.
+/// The controls float in the bottom-right corner and the grid scrolls under
+/// them. The scroll content has a bottom margin taller than the controls, so
+/// the last row can always be scrolled clear of them.
 ///
 /// No `NavigationStack` and no `.toolbar(placement: .bottomBar)`, which does
 /// not render in the compact presentation.
@@ -19,10 +19,9 @@ struct MessagesRootView: View {
     @State private var confirmingDelete = false
 
     var body: some View {
-        VStack(spacing: 0) {
+        ZStack(alignment: .bottom) {
             grid
                 .frame(maxHeight: .infinity)
-            Divider().opacity(0.5)
             bar
         }
         .tint(.primary)
@@ -56,29 +55,31 @@ struct MessagesRootView: View {
                     selecting = false
                     selection = []
                 }
+                .capsuleGlass()
                 Spacer()
                 Text(selection.isEmpty ? "Select stickers" : "\(selection.count) selected")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+                    .padding(.horizontal, 14)
+                    .frame(height: GlassMetrics.button)
+                    .individualGlassEffect()
                 Spacer()
                 Button("Delete", systemImage: "trash", role: .destructive) { confirmingDelete = true }
                     .labelStyle(.iconOnly)
                     .disabled(selection.isEmpty)
                     .frame(width: GlassMetrics.button, height: GlassMetrics.button)
+                    .individualGlassEffect(in: .circle)
             } else {
-                PasteStickerButton()
-                Spacer(minLength: 8)
+                Spacer()
                 if host.isExpanded {
-                    StorageStatusView()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                    Spacer(minLength: 8)
                     Button("Select") {
                         Task { await library.commitDraft() }
                         selecting = true
                     }
+                    .capsuleGlass()
                     .disabled(library.stickers.isEmpty)
                 }
+                PasteStickerButton()
                 AddStickerMenu()
             }
         }
@@ -99,6 +100,10 @@ struct MessagesRootView: View {
             }
         } else {
             ScrollView {
+                if host.isExpanded {
+                    StorageStatusView()
+                        .padding(.top, 12)
+                }
                 if let draft = library.draft, !selecting {
                     StickerEditorView(draft: draft) { draft in
                         MessagesStickerView(draft: draft)
@@ -111,8 +116,10 @@ struct MessagesRootView: View {
                         cell(sticker)
                     }
                 }
-                .padding(16)
+                .padding(GlassMetrics.gridPadding)
             }
+            // Room to scroll the last row clear of the floating controls.
+            .contentMargins(.bottom, GlassMetrics.button + GlassMetrics.barVerticalInset * 2 + GlassMetrics.gridPadding, for: .scrollContent)
             .overlay {
                 if library.isImporting { ProgressView().controlSize(.large) }
             }

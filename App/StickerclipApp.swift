@@ -65,6 +65,8 @@ struct LibraryView: View {
             }
         } else {
             ScrollView {
+                StorageStatusView()
+                    .padding(.top, 8)
                 if let draft = library.draft, !selecting {
                     StickerEditorView(draft: draft, hint: "Added. Adjust it, or keep going") { draft in
                         DraftPreview(draft: draft)
@@ -76,8 +78,11 @@ struct LibraryView: View {
                         cell(sticker)
                     }
                 }
-                .padding(16)
+                .padding(GlassMetrics.gridPadding)
             }
+            // The controls float over the grid; leave room to scroll the
+            // last row clear of them.
+            .contentMargins(.bottom, GlassMetrics.gridPadding, for: .scrollContent)
             .refreshable { await library.refresh() }
             .onDrop(of: [.image, .url, .plainText], isTargeted: nil) { providers in
                 Task { await library.add(providers) }
@@ -136,20 +141,19 @@ struct LibraryView: View {
         }
     }
 
+    /// Paste and the add menu, floating in the bottom-right corner. The
+    /// inset has no background, so the grid scrolls under the controls.
+    @ViewBuilder
     private var bottomBar: some View {
-        VStack(spacing: 8) {
-            if !selecting {
-                HStack {
-                    PasteStickerButton()
-                    Spacer()
-                    AddStickerMenu()
-                }
+        if !selecting {
+            HStack(spacing: 10) {
+                Spacer()
+                PasteStickerButton()
+                AddStickerMenu()
             }
-            StorageStatusView()
+            .padding(.horizontal, 20)
+            .padding(.vertical, 8)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 8)
-        .background(.bar)
     }
 }
 

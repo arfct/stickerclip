@@ -108,7 +108,7 @@ Status: Fixed in this PR: `PrivacyInfo.xcprivacy` in the app and both extensions
 
 **P2-9. Messages extension diverges from the planned surfaces.** Plan: compact shows a paste row and recents, expanded shows the full grid with select and delete (`rebuild.md:193-194`). Code: one compact grid, delete only through a context menu with no confirmation or undo (`MessagesRootView.swift:71-75`); `didTransition` is relayed but nothing changes with it. **[code]** for the delete path, which I did not exercise.
 
-Status: Fixed in this PR, with a product call: compact shows the stickers with the add row below them, expanded adds storage status and Select with a delete confirmation. Compact shows the whole scrollable grid rather than a separate recents strip; the plan is updated to match.
+Status: Fixed in this PR, with a product call: compact shows the stickers with Paste and the add menu floating in the bottom-right corner over the scrolling grid, expanded adds storage status and Select with a delete confirmation. Compact shows the whole scrollable grid rather than a separate recents strip; the plan is updated to match.
 
 ### P3: polish
 
@@ -121,7 +121,7 @@ Status: Fixed in this PR, with a product call: compact shows the stickers with t
 - **`diagnostics.log` grows without bound** and gains a line on every launch of every process (`Diagnostics.swift:23-35`, `LibraryLocation.swift:58`). **[code]** plus the log itself.
   Status: Fixed in this PR: the log is trimmed past its limit. Test `logIsTrimmedPastItsLimit`.
 - **Bottom bar covers the top of the first grid row while the editor is open.** **[screenshot]** `ui/h2-bigger-twice.png`. Intentional per the comment at `MessagesRootView.swift:79`, but it reads as overlap.
-  Status: Fixed in this PR: the editor and the add row are part of the layout; nothing floats over the grid in any state.
+  Status: Fixed in this PR: the editor is part of the scroll content, and the floating controls sit in the bottom-right corner with a bottom margin on the grid that lets every row scroll clear of them.
 - **Two `result of 'try?' is unused` warnings** in the build (`build-signed.log`); no Swift 6 concurrency warnings.
   Status: Fixed in this PR: the simulator build has no Swift warnings.
 - **Size constants disagree with their comment.** `Sticker.swift:25` says the envelope is 300-618, while `StickerSize.all` offers 192, 144 and 96.
