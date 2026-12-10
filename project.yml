@@ -13,8 +13,9 @@ settings:
     CODE_SIGN_STYLE: Automatic
     SWIFT_VERSION: "6.0"
     MARKETING_VERSION: "2.0"
-    # Bump for every TestFlight upload.
-    CURRENT_PROJECT_VERSION: "1"
+    # Bump for every TestFlight upload. 1.1.1 shipped as build 1; 2.0
+    # starts above it so App Store Connect accepts the update.
+    CURRENT_PROJECT_VERSION: "20"
     TARGETED_DEVICE_FAMILY: "1,2"
     # The shipping suffix. Development installs can override it on the
     # command line while the real App ID is still registered elsewhere
@@ -63,6 +64,10 @@ targets:
         # XcodeGen writes App/Info.plist from this block; edits to the file
         # itself are discarded on the next generate.
         CFBundleDisplayName: Stickerclip
+        # The Info.plist values follow the build settings above; hard-coded
+        # values here once made every bundle report 1.0 (1).
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -79,7 +84,8 @@ targets:
           iCloud.app.stickerclip:
             NSUbiquitousContainerIsDocumentScopePublic: true
             NSUbiquitousContainerName: Stickerclip
-            NSUbiquitousContainerSupportedFolderLevels: None
+            # One level: the library is Documents/Stickers.
+            NSUbiquitousContainerSupportedFolderLevels: One
     entitlements:
       path: App/Stickerclip.entitlements
     settings:
@@ -98,6 +104,10 @@ targets:
       path: Messages/Info.plist
       properties:
         CFBundleDisplayName: Stickerclip
+        # The Info.plist values follow the build settings above; hard-coded
+        # values here once made every bundle report 1.0 (1).
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.message-payload-provider
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).MessagesViewController
@@ -119,6 +129,10 @@ targets:
       path: Share/Info.plist
       properties:
         CFBundleDisplayName: Save to Stickerclip
+        # The Info.plist values follow the build settings above; hard-coded
+        # values here once made every bundle report 1.0 (1).
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
@@ -126,6 +140,7 @@ targets:
             NSExtensionActivationRule:
               NSExtensionActivationSupportsImageWithMaxCount: 20
               NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsText: true
     entitlements:
       path: Share/StickerclipShare.entitlements
     settings:

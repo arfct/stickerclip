@@ -8,6 +8,14 @@ enum GlassMetrics {
     /// Inset from the container's edges. The same on the sides and the
     /// bottom, so the controls sit evenly in the corners.
     static let margin: CGFloat = 32
+
+    /// Insets of the floating controls over the Messages grid. Smaller than
+    /// `margin`: the compact panel is short to begin with.
+    static let barInset: CGFloat = 16
+    static let barVerticalInset: CGFloat = 12
+
+    /// Padding around the sticker grid, on every side.
+    static let gridPadding: CGFloat = 24
 }
 
 /// Liquid Glass arrived in iOS 26 and the deployment target is iOS 18, so
@@ -21,6 +29,16 @@ extension View {
             buttonStyle(.glass).buttonBorderShape(.circle)
         } else {
             self
+        }
+    }
+
+    /// Glass capsule for a text button, the height of the round controls.
+    @ViewBuilder
+    func capsuleGlass() -> some View {
+        if #available(iOS 26, *) {
+            buttonStyle(.glass).buttonBorderShape(.capsule).controlSize(.large)
+        } else {
+            self.padding(.horizontal, 14).frame(height: GlassMetrics.button)
         }
     }
 

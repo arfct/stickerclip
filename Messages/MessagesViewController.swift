@@ -2,12 +2,12 @@ import Messages
 import SwiftUI
 import UIKit
 
-/// The only UIKit in the project: Messages requires an
-/// `MSMessagesAppViewController`, so this one hosts the SwiftUI root and
-/// relays presentation changes. It is installed in `loadView`, so there is
-/// never a moment where a placeholder view is on screen.
+/// Messages requires an `MSMessagesAppViewController`, so this one hosts the
+/// SwiftUI root and relays presentation changes and lifecycle.
 final class MessagesViewController: MSMessagesAppViewController {
-    private let library = LibraryModel()
+    /// This process is the only one that can read the 1.x extension's own
+    /// `Documents`, so it is the one that migrates them.
+    private let library = LibraryModel(migratesLocalDocuments: true)
     private let host = MessagesHost()
 
     override func loadView() {
@@ -40,13 +40,23 @@ final class MessagesViewController: MSMessagesAppViewController {
 
     override func willBecomeActive(with conversation: MSConversation) {
         host.didTransition(to: presentationStyle)
+        Task { await library.load() }
     }
 
-    /// Where a draft is kept. The editor has no Save button, so leaving the
-    /// extension is what saves — the sticker survives whether or not the user
-    /// thought to confirm it.
+    /// Leaving is what saves the draft (there is no Save button), and the
+    /// extension can be suspended or killed right after Home, so the save
+    /// happens here, synchronously, before returning. An awaited commit in a
+    /// Task could never get to run.
+    override func willResignActive(with conversation: MSConversation) {
+        library.finalizeDraftNow()
+    }
+
     override func didResignActive(with conversation: MSConversation) {
-        Task { await library.commitDraft() }
+        library.finalizeDraftNow()
+    }
+
+    override func willTransition(to presentationStyle: MSMessagesAppPresentationStyle) {
+        host.didTransition(to: presentationStyle)
     }
 
     override func didTransition(to presentationStyle: MSMessagesAppPresentationStyle) {
@@ -54,15 +64,13 @@ final class MessagesViewController: MSMessagesAppViewController {
     }
 
     // Polled by the system every couple of seconds while a paste control is
-    // on screen, and on iOS 26 often with an empty array. It must answer and
-    // do nothing else; the previous app rebuilt its UI here and lost its paste
-    // control to the polling.
+    // on screen, often with an empty array. Answer and do nothing else.
     override func canPaste(_ itemProviders: [NSItemProvider]) -> Bool {
         true
     }
 
-    /// Reached by a system paste aimed at the controller itself (a hardware
-    /// keyboard's ⌘V, for instance); the on-screen control has its own path.
+    /// A system paste aimed at the controller itself (a hardware keyboard's
+    /// Command-V, for instance); the on-screen control has its own path.
     override func paste(itemProviders: [NSItemProvider]) {
         Task { await library.add(itemProviders) }
     }

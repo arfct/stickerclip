@@ -1,8 +1,11 @@
+import ImageIO
 import UIKit
+import UniformTypeIdentifiers
 
 /// Turns an image or a line of text into bytes Messages will accept as a
-/// sticker: square-ish, at most `size` pixels on the long edge, under
+/// sticker: at most `size` pixels on the long edge, under
 /// `StickerSize.maxBytes`, PNG when there is transparency and JPEG otherwise.
+/// Animated GIF and APNG stay animated.
 ///
 /// Pure functions over `Data`; callers run them off the main actor.
 public enum StickerRenderer {
@@ -20,47 +23,73 @@ public enum StickerRenderer {
     public struct Output: Sendable {
         public let data: Data
         public let format: StickerFormat
-        /// The size actually used; smaller than requested if the byte limit forced a step down.
+        /// The size actually produced, as an entry of `StickerSize.all`;
+        /// smaller than requested if the byte limit forced a step down or the
+        /// source was passed through at its own, smaller size.
         public let size: Int
         public let hasBorder: Bool
+        /// False when asking for a bigger size would not produce one: the
+        /// byte limit already forced a step down, or the source is passed
+        /// through and is never upscaled.
+        public let canGrow: Bool
+        public let isAnimated: Bool
     }
 
     public enum Error: Swift.Error, Sendable {
         case undecodable
         case emptyText
+        case textTooLong(limit: Int)
+        case encodingFailed
     }
+
+    /// Longer text renders as an unreadable sliver, so it is refused with a
+    /// message rather than saved.
+    public static let maxTextLength = 120
 
     // MARK: - Entry points
 
     public static func render(image data: Data, options: Options) throws -> Output {
-        // An animated GIF is worth more than a border: pass it through intact
-        // when it already fits, since decoding would keep only its first frame.
-        if let format = StickerFormat(sniffing: data), format == .gif, data.count <= StickerSize.maxBytes,
-           let image = UIImage(data: data), Int(max(image.size.width, image.size.height)) <= options.size {
-            return Output(data: data, format: .gif, size: options.size, hasBorder: false)
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil), ImageCheck.decodes(source),
+              let longEdge = ImageCheck.longEdge(of: data)
+        else { throw Error.undecodable }
+
+        let sniffed = StickerFormat(sniffing: data)
+        if CGImageSourceGetCount(source) > 1, let sniffed, sniffed != .jpeg {
+            if let animated = renderAnimated(data, source: source, format: sniffed, longEdge: longEdge, options: options) {
+                return animated
+            }
+            // Too big to fit as an animation at any size: a still is better
+            // than nothing, and the size controls stay meaningful.
         }
-        guard let image = UIImage(data: data) else { throw Error.undecodable }
 
         // A still image that already fits needs no re-encoding, which keeps
         // the source's quality; the border makes a new image regardless.
-        if !options.hasBorder, let format = StickerFormat(sniffing: data), format != .gif,
-           data.count <= StickerSize.maxBytes, Int(max(image.size.width, image.size.height)) <= options.size {
-            return Output(data: data, format: format, size: options.size, hasBorder: false)
+        if !options.hasBorder, let sniffed, data.count <= StickerSize.maxBytes, longEdge <= options.size {
+            let size = StickerSize.nearest(toLongEdge: longEdge)
+            return Output(
+                data: data, format: sniffed, size: size, hasBorder: false,
+                canGrow: false, isAnimated: CGImageSourceGetCount(source) > 1
+            )
         }
 
-        return render(image, transparent: hasAlpha(image), options: options)
+        guard let image = UIImage(data: data) else { throw Error.undecodable }
+        return try render(image, transparent: hasAlpha(image), options: options)
     }
 
     public static func render(text: String, options: Options) throws -> Output {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw Error.emptyText }
+        guard trimmed.count <= maxTextLength else { throw Error.textTooLong(limit: maxTextLength) }
 
         // Three characters or fewer is treated as emoji-sized.
         let font = UIFont.boldSystemFont(ofSize: trimmed.count <= 3 ? 320 : 160)
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
+        // Dark fill with a white edge reads on both light and dark
+        // transcripts, with or without the outline.
         let attributes: [NSAttributedString.Key: Any] = [
             .font: font, .foregroundColor: UIColor.black, .paragraphStyle: paragraph,
+            .strokeColor: UIColor.white, .strokeWidth: -4,
         ]
         let attributed = NSAttributedString(string: trimmed, attributes: attributes)
         let bounds = attributed.boundingRect(
@@ -71,24 +100,29 @@ public enum StickerRenderer {
         let image = renderer(size: canvas).image { _ in
             attributed.draw(in: CGRect(origin: CGPoint(x: 8, y: 8), size: bounds.size))
         }
-        return render(image, transparent: true, options: options)
+        return try render(image, transparent: true, options: options)
     }
 
-    // MARK: - Pipeline
+    // MARK: - Still pipeline
 
     /// Steps down through the size ladder until the encoding fits the byte limit.
-    static func render(_ source: UIImage, transparent: Bool, options: Options) -> Output {
+    static func render(_ source: UIImage, transparent: Bool, options: Options) throws -> Output {
         let ladder = [options.size] + StickerSize.all.filter { $0 < options.size }
         var last: Output?
         for size in ladder {
-            let output = render(source, transparent: transparent, size: size, border: options.hasBorder)
-            if output.data.count <= StickerSize.maxBytes { return output }
+            let output = try render(source, transparent: transparent, size: size, border: options.hasBorder)
+            if output.data.count <= StickerSize.maxBytes {
+                return Output(
+                    data: output.data, format: output.format, size: output.size, hasBorder: output.hasBorder,
+                    canGrow: size == options.size, isAnimated: false
+                )
+            }
             last = output
         }
         return last!
     }
 
-    static func render(_ source: UIImage, transparent: Bool, size: Int, border: Bool) -> Output {
+    static func render(_ source: UIImage, transparent: Bool, size: Int, border: Bool) throws -> Output {
         let edge = CGFloat(size)
         var image: UIImage
         if border {
@@ -105,15 +139,81 @@ public enum StickerRenderer {
         }
 
         let usePNG = transparent || border
-        let data = (usePNG ? image.pngData() : image.jpegData(compressionQuality: 0.7)) ?? Data()
-        return Output(data: data, format: usePNG ? .png : .jpeg, size: size, hasBorder: border)
+        guard let data = usePNG ? image.pngData() : image.jpegData(compressionQuality: 0.7), !data.isEmpty else {
+            throw Error.encodingFailed
+        }
+        return Output(data: data, format: usePNG ? .png : .jpeg, size: size, hasBorder: border, canGrow: false, isAnimated: false)
+    }
+
+    // MARK: - Animated pipeline
+
+    /// Keeps every frame. Passes the bytes through untouched when they already
+    /// fit; otherwise scales each frame down the ladder, in the source's own
+    /// container (GIF stays GIF, APNG stays PNG). The outline is not drawn on
+    /// animations: outlining every frame makes them too heavy to fit.
+    static func renderAnimated(
+        _ data: Data, source: CGImageSource, format: StickerFormat, longEdge: Int, options: Options
+    ) -> Output? {
+        if data.count <= StickerSize.maxBytes, longEdge <= options.size {
+            return Output(
+                data: data, format: format, size: StickerSize.nearest(toLongEdge: longEdge), hasBorder: false,
+                canGrow: false, isAnimated: true
+            )
+        }
+        let ladder = ([options.size] + StickerSize.all.filter { $0 < options.size }).filter { $0 < longEdge }
+        for size in ladder {
+            guard let scaled = scaleAnimation(source, format: format, maxEdge: size) else { return nil }
+            if scaled.count <= StickerSize.maxBytes {
+                return Output(
+                    data: scaled, format: format, size: size, hasBorder: false,
+                    canGrow: size == options.size && size < longEdge, isAnimated: true
+                )
+            }
+        }
+        return nil
+    }
+
+    static func scaleAnimation(_ source: CGImageSource, format: StickerFormat, maxEdge: Int) -> Data? {
+        let count = CGImageSourceGetCount(source)
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(output, format.utType.identifier as CFString, count, nil)
+        else { return nil }
+        let dictionaryKey = format == .gif ? kCGImagePropertyGIFDictionary : kCGImagePropertyPNGDictionary
+        let loopKey = format == .gif ? kCGImagePropertyGIFLoopCount : kCGImagePropertyAPNGLoopCount
+        CGImageDestinationSetProperties(destination, [dictionaryKey: [loopKey: 0]] as CFDictionary)
+
+        let thumbnailOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxEdge,
+        ]
+        for index in 0 ..< count {
+            guard let frame = CGImageSourceCreateThumbnailAtIndex(source, index, thumbnailOptions as CFDictionary)
+            else { return nil }
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
+            let frameDictionary = properties?[dictionaryKey] as? [CFString: Any] ?? [:]
+            var kept: [CFString: Any] = [:]
+            for key in [kCGImagePropertyGIFDelayTime, kCGImagePropertyGIFUnclampedDelayTime,
+                        kCGImagePropertyAPNGDelayTime, kCGImagePropertyAPNGUnclampedDelayTime] {
+                if let value = frameDictionary[key] { kept[key] = value }
+            }
+            CGImageDestinationAddImage(destination, frame, [dictionaryKey: kept] as CFDictionary)
+        }
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return output as Data
     }
 
     // MARK: - Drawing
 
+    /// Fits within `maxEdge`, never below one pixel on either side: a
+    /// 3000×1 banner would otherwise round its short edge to zero and encode
+    /// to nothing.
     static func fitted(_ image: UIImage, maxEdge: CGFloat) -> UIImage {
-        let scale = maxEdge / max(image.size.width, image.size.height)
-        let size = CGSize(width: (image.size.width * scale).rounded(), height: (image.size.height * scale).rounded())
+        let scale = maxEdge / max(image.size.width, image.size.height, 1)
+        let size = CGSize(
+            width: max((image.size.width * scale).rounded(), 1),
+            height: max((image.size.height * scale).rounded(), 1)
+        )
         return renderer(size: size).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
     }
 

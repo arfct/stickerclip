@@ -1,45 +1,40 @@
 import StickerKit
 import SwiftUI
 
-/// The sticker you just added, before it joins the library: a real, draggable
-/// sticker with the controls that shape it.
+/// The sticker you just added, before it joins the library: a real sticker
+/// with the controls that shape it.
 ///
-/// Laid out as the app always has been — the clip outline with the sticker
-/// sitting inside it, a hint above, and a column of controls down the right.
-/// The measurements come from the original storyboard: a 160pt outline, a
-/// 136pt sticker, 44pt controls.
+/// The clip outline with the sticker inside it, a hint above, and a column of
+/// controls down the right (160pt outline, 136pt sticker, 44pt controls, from
+/// the original storyboard). The preview is supplied by the surface: Messages
+/// passes an `MSStickerView` so the sticker can be peeled straight into the
+/// conversation.
 ///
-/// The preview is supplied by the surface. Messages passes an `MSStickerView`
-/// so the sticker can be peeled into the conversation straight from here,
-/// which is the point of editing in place rather than in a sheet.
-///
-/// Nothing here has a Save button. The draft is committed when the surface
-/// goes away, so the sticker is kept whether or not the user thinks to
-/// confirm it. Discard is the deliberate act.
+/// No Save button: the draft is committed when the next sticker is added or
+/// the surface goes away. Discard is the deliberate act.
 struct StickerEditorView<Preview: View>: View {
     @Environment(LibraryModel.self) private var library
     let draft: DraftSticker
+    var hint = "Drag sticker to attach it"
     @ViewBuilder let preview: (DraftSticker) -> Preview
 
     private let outline: CGFloat = 160
     private let sticker: CGFloat = 136
     private let control: CGFloat = 44
 
-    private var sizeIndex: Int {
-        StickerSize.all.firstIndex(of: draft.options.size) ?? StickerSize.all.firstIndex(of: StickerSize.default)!
-    }
-
     var body: some View {
         VStack(spacing: 4) {
-            Label("Drag sticker to attach it", systemImage: "arrow.up")
+            Label(hint, systemImage: "arrow.up")
                 .labelStyle(.titleAndTrailingIcon)
                 .font(.caption)
                 .foregroundStyle(.tertiary)
                 .frame(height: 34)
 
             HStack(spacing: 0) {
-                discardButton
-                    .frame(width: control)
+                control("Discard", symbol: "xmark.circle") {
+                    Task { await library.discardDraft() }
+                }
+                .frame(width: control)
 
                 ZStack {
                     Image("Clip")
@@ -60,10 +55,10 @@ struct StickerEditorView<Preview: View>: View {
         .padding(.bottom, 8)
     }
 
-    /// Down the right of the sticker, as in the original: outline, bigger,
-    /// smaller. An animated GIF is passed through whole, so there is nothing
-    /// for them to act on — resizing or outlining it would flatten it to a
-    /// single frame.
+    /// Outline, bigger, smaller. They follow the size actually rendered, not
+    /// the one asked for: a bordered photo that steps down to fit the byte
+    /// limit cannot get bigger, so Bigger is off. An animation is kept whole,
+    /// so there is nothing for them to act on.
     @ViewBuilder
     private var controls: some View {
         if draft.isPassthrough {
@@ -71,23 +66,20 @@ struct StickerEditorView<Preview: View>: View {
                 .imageScale(.large)
                 .foregroundStyle(.tertiary)
                 .frame(width: control, height: control)
-                .accessibilityLabel("Animated, kept as-is")
+                .accessibilityLabel("Animated, kept as is")
         } else {
             VStack(spacing: 0) {
-                control("Outline", symbol: draft.options.hasBorder ? "circle.circle.fill" : "circle.circle") {
-                    update(\.hasBorder, to: !draft.options.hasBorder)
+                control("Outline", symbol: draft.hasBorder ? "circle.circle.fill" : "circle.circle") {
+                    var options = draft.options
+                    options.hasBorder = !draft.hasBorder
+                    options.size = draft.size
+                    update(options)
                 }
-                control("Bigger", symbol: "plus.circle") { step(by: -1) }
-                    .disabled(sizeIndex <= 0)
-                control("Smaller", symbol: "minus.circle") { step(by: 1) }
-                    .disabled(sizeIndex >= StickerSize.all.count - 1)
+                control("Bigger", symbol: "plus.circle") { resize(to: draft.biggerSize) }
+                    .disabled(draft.biggerSize == nil)
+                control("Smaller", symbol: "minus.circle") { resize(to: draft.smallerSize) }
+                    .disabled(draft.smallerSize == nil)
             }
-        }
-    }
-
-    private var discardButton: some View {
-        control("Discard", symbol: "xmark.circle") {
-            Task { await library.discardDraft() }
         }
     }
 
@@ -102,16 +94,16 @@ struct StickerEditorView<Preview: View>: View {
         .accessibilityLabel(title)
     }
 
-    private func update<T>(_ key: WritableKeyPath<StickerRenderer.Options, T>, to value: T) {
+    private func resize(to size: Int?) {
+        guard let size else { return }
         var options = draft.options
-        options[keyPath: key] = value
-        Task { await library.updateDraft(options) }
+        options.size = size
+        options.hasBorder = draft.hasBorder
+        update(options)
     }
 
-    /// `StickerSize.all` runs largest to smallest, so a positive step shrinks.
-    private func step(by delta: Int) {
-        let index = min(max(sizeIndex + delta, 0), StickerSize.all.count - 1)
-        update(\.size, to: StickerSize.all[index])
+    private func update(_ options: StickerRenderer.Options) {
+        Task { await library.updateDraft(options) }
     }
 }
 

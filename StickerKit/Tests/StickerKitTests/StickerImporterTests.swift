@@ -6,10 +6,11 @@ import UniformTypeIdentifiers
 @testable import StickerKit
 
 /// Answers requests from canned responses keyed by URL, so remote fetches are
-/// tested without a network. Keyed, and locked, because Swift Testing runs
-/// tests in parallel and they all share this class.
+/// tested without a network, and counts fetches. Keyed and locked because
+/// Swift Testing runs tests in parallel and they all share this class.
 final class StubURLProtocol: URLProtocol {
     static let responses = OSAllocatedUnfairLock<[URL: (HTTPURLResponse, Data)]>(initialState: [:])
+    static let fetches = OSAllocatedUnfairLock<[URL: Int]>(initialState: [:])
 
     static func stub(_ url: URL, status: Int, contentType: String, body: Data) {
         let response = HTTPURLResponse(
@@ -17,6 +18,8 @@ final class StubURLProtocol: URLProtocol {
         )!
         responses.withLock { $0[url] = (response, body) }
     }
+
+    static func fetchCount(_ url: URL) -> Int { fetches.withLock { $0[url] ?? 0 } }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -27,30 +30,27 @@ final class StubURLProtocol: URLProtocol {
             client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
             return
         }
+        Self.fetches.withLock { $0[url, default: 0] += 1 }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
     }
 }
 
-struct StickerImporterTests {
-    let png: Data = {
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        return UIGraphicsImageRenderer(size: CGSize(width: 120, height: 80), format: format).image { ctx in
-            UIColor.systemPink.setFill()
-            ctx.fill(CGRect(x: 0, y: 0, width: 120, height: 80))
-        }.pngData()!
-    }()
+func makeImporter(_ label: String = "Importer") -> (StickerImporter, StickerStore) {
+    let root = Fixture.temporaryDirectory(label)
+    let store = StickerStore(directory: root.appendingPathComponent("Stickers", isDirectory: true))
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [StubURLProtocol.self]
+    let importer = StickerImporter(
+        store: store, draftsDirectory: root.appendingPathComponent("Drafts", isDirectory: true),
+        session: URLSession(configuration: config)
+    )
+    return (importer, store)
+}
 
-    func makeImporter() -> (StickerImporter, StickerStore) {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("StickerImporterTests-\(UUID().uuidString)", isDirectory: true)
-        let store = StickerStore(directory: dir)
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [StubURLProtocol.self]
-        return (StickerImporter(store: store, session: URLSession(configuration: config)), store)
-    }
+struct StickerImporterTests {
+    let png = Fixture.png()
 
     // MARK: Item providers → sources
 
@@ -72,11 +72,25 @@ struct StickerImporterTests {
         #expect(sources == [.text("hello")])
     }
 
+    @Test func linkAsTextBecomesRemote() async {
+        let provider = NSItemProvider(object: " https://example.com/pic.png\n" as NSString)
+        let sources = await StickerImporter.sources(from: [provider])
+        #expect(sources == [.remote(URL(string: "https://example.com/pic.png")!)])
+    }
+
     @Test func webURLProviderBecomesRemote() async {
         let url = URL(string: "https://example.com/pic.png")!
         let provider = NSItemProvider(object: url as NSURL)
         let sources = await StickerImporter.sources(from: [provider])
         #expect(sources == [.remote(url)])
+    }
+
+    /// P2-3: an unusable paste used to reduce to nothing, silently.
+    @Test func unusableProvidersAreReportedWithTheirTypes() async {
+        let provider = NSItemProvider(item: Data([1, 2, 3]) as NSData, typeIdentifier: "com.example.private")
+        let reduction = await StickerImporter.reduce([provider])
+        #expect(reduction.sources.isEmpty)
+        #expect(reduction.unusable == [["com.example.private"]])
     }
 
     @Test func fileProviderIsUsable() async throws {
@@ -101,15 +115,28 @@ struct StickerImporterTests {
     }
 
     @Test func importsRemoteImage() async throws {
-        let url = URL(string: "https://example.com/a.png")!
+        let url = URL(string: "https://example.com/\(UUID().uuidString).png")!
         StubURLProtocol.stub(url, status: 200, contentType: "image/png", body: png)
         let (importer, _) = makeImporter()
         let sticker = try await importer.import(.remote(url), options: .init(hasBorder: false))
         #expect(sticker.format == .png)
     }
 
+    /// P2-7: a pasted link used to be fetched again on every edit.
+    @Test func aDraftFromALinkFetchesOnceAcrossEdits() async throws {
+        let url = URL(string: "https://example.com/\(UUID().uuidString).png")!
+        StubURLProtocol.stub(url, status: 200, contentType: "image/png", body: Fixture.png(width: 900, height: 600))
+        let (importer, store) = makeImporter()
+        var draft = try await importer.draft(.remote(url), options: .init(size: 408, hasBorder: true))
+        draft = try await importer.redraft(draft, options: .init(size: 300, hasBorder: true))
+        draft = try await importer.redraft(draft, options: .init(size: 300, hasBorder: false))
+        try await importer.commit(draft)
+        #expect(StubURLProtocol.fetchCount(url) == 1)
+        #expect(try await store.list().stickers.count == 1)
+    }
+
     @Test func rejectsRemoteContentThatIsNotAnImage() async {
-        let url = URL(string: "https://example.com/page")!
+        let url = URL(string: "https://example.com/\(UUID().uuidString)")!
         StubURLProtocol.stub(url, status: 200, contentType: "text/html", body: Data("<html>".utf8))
         let (importer, _) = makeImporter()
         await #expect(throws: ImportError.self) {
@@ -118,7 +145,7 @@ struct StickerImporterTests {
     }
 
     @Test func rejectsFailedFetch() async {
-        let url = URL(string: "https://example.com/missing.png")!
+        let url = URL(string: "https://example.com/\(UUID().uuidString).png")!
         StubURLProtocol.stub(url, status: 404, contentType: "image/png", body: Data())
         let (importer, _) = makeImporter()
         await #expect(throws: ImportError.self) {
@@ -133,62 +160,5 @@ struct StickerImporterTests {
         #expect((try? results[0].get()) != nil)
         #expect((try? results[1].get()) == nil)
         #expect(try await store.list().stickers.count == 1)
-    }
-}
-
-struct DraftStickerTests {
-    let png: Data = {
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        return UIGraphicsImageRenderer(size: CGSize(width: 200, height: 140), format: format).image { ctx in
-            UIColor.systemIndigo.setFill()
-            ctx.fill(CGRect(x: 0, y: 0, width: 200, height: 140))
-        }.pngData()!
-    }()
-
-    func makeImporter() -> (StickerImporter, StickerStore) {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("DraftTests-\(UUID().uuidString)", isDirectory: true)
-        let store = StickerStore(directory: dir)
-        return (StickerImporter(store: store), store)
-    }
-
-    @Test func draftingDoesNotTouchTheLibrary() async throws {
-        let (importer, store) = makeImporter()
-        let draft = try await importer.draft(.image(png), options: .init(size: 408, hasBorder: true))
-        #expect(FileManager.default.fileExists(atPath: draft.url.path))
-        #expect(try await store.list().stickers.isEmpty)
-    }
-
-    @Test func committingMovesItIntoTheLibraryAndClearsTheDraft() async throws {
-        let (importer, store) = makeImporter()
-        let draft = try await importer.draft(.image(png), options: .init(size: 300, hasBorder: true))
-        let sticker = try await importer.commit(draft)
-
-        #expect(try await store.list().stickers == [sticker])
-        #expect(sticker.hasBorder)
-        #expect(sticker.size == draft.size)
-        #expect(!FileManager.default.fileExists(atPath: draft.url.path))
-    }
-
-    @Test func discardingLeavesNothingBehind() async throws {
-        let (importer, store) = makeImporter()
-        let draft = try await importer.draft(.image(png), options: .init())
-        await importer.discard(draft)
-        #expect(!FileManager.default.fileExists(atPath: draft.url.path))
-        #expect(try await store.list().stickers.isEmpty)
-    }
-
-    @Test func redraftingKeepsIdentityAndChangesTheFile() async throws {
-        let (importer, _) = makeImporter()
-        let bordered = try await importer.draft(.image(png), options: .init(size: 408, hasBorder: true))
-        let plain = try await importer.redraft(bordered, options: .init(size: 408, hasBorder: false))
-
-        #expect(plain.id == bordered.id)
-        #expect(plain.hasBorder == false)
-        // A fresh URL, because MSStickerView caches by path.
-        #expect(plain.url != bordered.url)
-        #expect(!FileManager.default.fileExists(atPath: bordered.url.path))
-        #expect(FileManager.default.fileExists(atPath: plain.url.path))
     }
 }

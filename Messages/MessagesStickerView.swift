@@ -3,13 +3,33 @@ import StickerKit
 import SwiftUI
 
 /// `MSStickerView` in SwiftUI. The system view gives tap-to-insert and
-/// peel-to-drag for free, which is why the grid in Messages uses it rather
-/// than `StickerThumbnail`.
-struct MessagesStickerView: UIViewRepresentable {
+/// peel-to-drag for free. A sticker iCloud has not downloaded yet shows the
+/// thumbnail placeholder instead, since `MSSticker` needs the file.
+struct MessagesStickerView: View {
     let url: URL
+    let sticker: Sticker?
 
-    init(sticker: Sticker) { url = sticker.url }
-    init(draft: DraftSticker) { url = draft.url }
+    init(sticker: Sticker) {
+        url = sticker.url
+        self.sticker = sticker
+    }
+
+    init(draft: DraftSticker) {
+        url = draft.url
+        sticker = nil
+    }
+
+    var body: some View {
+        if let sticker, !sticker.isDownloaded {
+            StickerThumbnail(sticker: sticker, edge: 80)
+        } else {
+            SystemStickerView(url: url)
+        }
+    }
+}
+
+private struct SystemStickerView: UIViewRepresentable {
+    let url: URL
 
     func makeUIView(context: Context) -> MSStickerView {
         let view = MSStickerView()
@@ -20,14 +40,13 @@ struct MessagesStickerView: UIViewRepresentable {
 
     func updateUIView(_ view: MSStickerView, context: Context) {
         guard view.sticker?.imageFileURL != url else { return }
-        // A file that will not load as a sticker leaves the cell empty rather
-        // than failing; the store already reports such files separately.
+        // The store lists only files that decode, so a failure here is rare;
+        // the cell stays empty rather than failing.
         view.sticker = try? MSSticker(contentsOfFileURL: url, localizedDescription: "Sticker")
         view.startAnimating()
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: MSStickerView, context: Context) -> CGSize? {
-        // Fill whatever the grid offers; intrinsic sticker size is irrelevant here.
         CGSize(width: proposal.width ?? 100, height: proposal.height ?? 100)
     }
 }
